@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.view.View
@@ -14,11 +13,24 @@ import android.view.ViewGroup
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 class XposedInitEntry : XposedModule() {
+    private var maxIconsField: Field? = null
+    private var isShowingOverflowDotField: Field? = null
+    private var iconStatesField: Field? = null
+    private var getDrawableMethod: Method? = null
+    private var setImageDrawableMethod: Method? = null
+    private var setVisibleStateMethod: Method? = null
+    private var currentSetColorField: Field? = null
+    private var drawableColorField: Field? = null
+    private var iconColorField: Field? = null
+    private var decorColorField: Field? = null
+    private var dozeAmountField: Field? = null
+
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         sBase = this
     }
@@ -36,6 +48,9 @@ class XposedInitEntry : XposedModule() {
     private fun hookNotificationIconContainer(classLoader: ClassLoader) {
         try {
             val containerClass = Class.forName(CONTAINER_CLASS, false, classLoader)
+            maxIconsField = containerClass.declaredFieldOrNull("mMaxIcons")
+            isShowingOverflowDotField = containerClass.declaredFieldOrNull("mIsShowingOverflowDot")
+            iconStatesField = containerClass.declaredFieldOrNull("mIconStates")
             val onMeasure = containerClass.getDeclaredMethod(
                 "onMeasure",
                 Int::class.javaPrimitiveType,
@@ -47,7 +62,7 @@ class XposedInitEntry : XposedModule() {
                 .setPriority(PRIORITY_DEFAULT)
                 .intercept { chain ->
                     val result = chain.proceed()
-                    updateCounterIcon(chain.getThisObject())
+                    updateCounterIcon(chain.thisObject)
                     result
                 }
 
@@ -67,6 +82,19 @@ class XposedInitEntry : XposedModule() {
     private fun hookStatusBarIconView(classLoader: ClassLoader) {
         try {
             val iconViewClass = Class.forName(ICON_VIEW_CLASS, false, classLoader)
+            getDrawableMethod = iconViewClass.methodOrNull("getDrawable")
+            setImageDrawableMethod = iconViewClass.methodOrNull("setImageDrawable", Drawable::class.java)
+            setVisibleStateMethod = iconViewClass.methodOrNull(
+                "setVisibleState",
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            )
+            currentSetColorField = iconViewClass.declaredFieldOrNull("mCurrentSetColor")
+            drawableColorField = iconViewClass.declaredFieldOrNull("mDrawableColor")
+            iconColorField = iconViewClass.declaredFieldOrNull("mIconColor")
+            decorColorField = iconViewClass.declaredFieldOrNull("mDecorColor")
+            dozeAmountField = iconViewClass.declaredFieldOrNull("mDozeAmount")
+
             hookIconColorMethod(iconViewClass, "setStaticDrawableColor", Int::class.javaPrimitiveType!!)
             hookIconColorMethod(
                 iconViewClass,
@@ -111,7 +139,7 @@ class XposedInitEntry : XposedModule() {
     private fun updateCounterIcon(containerObject: Any?) {
         val container = containerObject as? ViewGroup ?: return
         try {
-            val maxIcons = getIntField(containerObject, "mMaxIcons", Int.MAX_VALUE)
+            val maxIcons = getIntField(maxIconsField, containerObject, Int.MAX_VALUE)
             if (maxIcons != 1) {
                 restoreNotificationIcons(container)
                 return
@@ -134,21 +162,28 @@ class XposedInitEntry : XposedModule() {
                 setIconDrawable(first, CountDrawable(first, count, color))
             }
 
-            syncCounterDrawableColor(first)
             setVisibleState(first, STATE_ICON)
             setIconStateVisibleState(containerObject, first, STATE_ICON)
-            first.visibility = View.VISIBLE
-            first.alpha = 1.0f
+            if (first.visibility != View.VISIBLE) {
+                first.visibility = View.VISIBLE
+            }
+            if (first.alpha != 1.0f) {
+                first.alpha = 1.0f
+            }
 
             for (i in 1 until count) {
                 val child = container.getChildAt(i)
                 setVisibleState(child, STATE_HIDDEN)
                 setIconStateVisibleState(containerObject, child, STATE_HIDDEN)
-                child.visibility = View.INVISIBLE
-                child.alpha = 0.0f
+                if (child.visibility != View.INVISIBLE) {
+                    child.visibility = View.INVISIBLE
+                }
+                if (child.alpha != 0.0f) {
+                    child.alpha = 0.0f
+                }
             }
 
-            setBooleanField(containerObject, "mIsShowingOverflowDot", false)
+            setBooleanField(isShowingOverflowDotField, containerObject, false)
         } catch (t: Throwable) {
             log(LOG_ERROR, TAG, "Failed to update notification counter icon", t)
         }
@@ -180,7 +215,7 @@ class XposedInitEntry : XposedModule() {
 
     private fun getCurrentDrawable(view: View): Drawable? {
         return try {
-            val method = view.javaClass.getMethod("getDrawable")
+            val method = getDrawableMethod ?: view.javaClass.getMethod("getDrawable")
             method.invoke(view) as? Drawable
         } catch (_: Throwable) {
             null
@@ -189,7 +224,8 @@ class XposedInitEntry : XposedModule() {
 
     private fun setIconDrawable(view: View, drawable: Drawable) {
         try {
-            val method = view.javaClass.getMethod("setImageDrawable", Drawable::class.java)
+            val method = setImageDrawableMethod
+                ?: view.javaClass.getMethod("setImageDrawable", Drawable::class.java)
             method.invoke(view, drawable)
             view.invalidate()
         } catch (t: Throwable) {
@@ -199,11 +235,11 @@ class XposedInitEntry : XposedModule() {
 
     private fun setVisibleState(view: View, state: Int) {
         try {
-            val method = view.javaClass.getMethod(
-                "setVisibleState",
-                Int::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType,
-            )
+            val method = setVisibleStateMethod ?: view.javaClass.getMethod(
+                    "setVisibleState",
+                    Int::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType,
+                )
             method.invoke(view, state, false)
         } catch (_: Throwable) {
         }
@@ -211,8 +247,10 @@ class XposedInitEntry : XposedModule() {
 
     private fun setIconStateVisibleState(container: Any, child: View, state: Int) {
         try {
-            val field = container.javaClass.getDeclaredField("mIconStates")
-            field.isAccessible = true
+            val field = iconStatesField ?: container.javaClass.declaredFieldOrNull("mIconStates")
+            if (field == null) {
+                return
+            }
             val states = field.get(container) as? Map<*, *> ?: return
             val iconState = states[child] ?: return
             val visibleState = iconState.javaClass.getDeclaredField("visibleState")
@@ -222,42 +260,38 @@ class XposedInitEntry : XposedModule() {
         }
     }
 
-    private fun getIntField(target: Any, name: String, fallback: Int): Int {
+    private fun getIntField(field: Field?, target: Any, fallback: Int): Int {
         return try {
-            val field = target.javaClass.getDeclaredField(name)
-            field.isAccessible = true
-            field.getInt(target)
+            field?.getInt(target) ?: fallback
         } catch (_: Throwable) {
             fallback
         }
     }
 
-    private fun getFloatField(target: Any, name: String, fallback: Float): Float {
+    private fun getFloatField(field: Field?, target: Any, fallback: Float): Float {
         return try {
-            val field = target.javaClass.getDeclaredField(name)
-            field.isAccessible = true
-            field.getFloat(target)
+            field?.getFloat(target) ?: fallback
         } catch (_: Throwable) {
             fallback
         }
     }
 
     private fun getCurrentIconColor(view: View): Int {
-        var color = getIntField(view, "mCurrentSetColor", 0)
+        var color = getIntField(currentSetColorField, view, 0)
         if (color == 0) {
-            color = getIntField(view, "mDrawableColor", 0)
+            color = getIntField(drawableColorField, view, 0)
         }
         if (color == 0) {
-            color = getIntField(view, "mIconColor", 0)
+            color = getIntField(iconColorField, view, 0)
         }
         if (color == 0) {
-            color = getIntField(view, "mDecorColor", 0)
+            color = getIntField(decorColorField, view, 0)
         }
         if (color == 0) {
             return FALLBACK_ICON_COLOR
         }
 
-        val dozeAmount = getFloatField(view, "mDozeAmount", 0.0f)
+        val dozeAmount = getFloatField(dozeAmountField, view, 0.0f)
         return if (dozeAmount > 0.0f) {
             interpolateColors(dozeAmount, color, Color.WHITE)
         } else {
@@ -265,11 +299,9 @@ class XposedInitEntry : XposedModule() {
         }
     }
 
-    private fun setBooleanField(target: Any, name: String, value: Boolean) {
+    private fun setBooleanField(field: Field?, target: Any, value: Boolean) {
         try {
-            val field = target.javaClass.getDeclaredField(name)
-            field.isAccessible = true
-            field.setBoolean(target, value)
+            field?.setBoolean(target, value)
         } catch (_: Throwable) {
         }
     }
@@ -282,21 +314,35 @@ class XposedInitEntry : XposedModule() {
         private var label = ""
         private var intrinsicSize = 1
         private var alpha = 255
+        private var textColor = 0
 
         init {
             update(view, count, color)
         }
 
         fun update(view: View, count: Int, color: Int) {
-            label = labelFor(count)
+            val nextLabel = labelFor(count)
             val width = max(view.width, view.measuredWidth)
             val height = max(view.height, view.measuredHeight)
-            intrinsicSize = max(1, max(width, height))
-            setTextColor(color)
+            val nextIntrinsicSize = max(1, max(width, height))
+            if (label == nextLabel && intrinsicSize == nextIntrinsicSize && textColor == color) {
+                return
+            }
+
+            label = nextLabel
+            intrinsicSize = nextIntrinsicSize
             textPaint.textSize = intrinsicSize * 1.05f
+            textColor = color
+            textPaint.color = color
+            textPaint.alpha = alpha
+            invalidateSelf()
         }
 
         fun setTextColor(color: Int) {
+            if (textColor == color && textPaint.alpha == alpha) {
+                return
+            }
+            textColor = color
             textPaint.color = color
             textPaint.alpha = alpha
             invalidateSelf()
@@ -311,13 +357,15 @@ class XposedInitEntry : XposedModule() {
         }
 
         override fun setAlpha(alpha: Int) {
+            if (this.alpha == alpha) {
+                return
+            }
             this.alpha = alpha
             textPaint.alpha = alpha
             invalidateSelf()
         }
 
         override fun setColorFilter(colorFilter: ColorFilter?) {
-            invalidateSelf()
         }
 
         @Deprecated("Deprecated in Java")
@@ -362,6 +410,22 @@ class XposedInitEntry : XposedModule() {
 
         private fun lerp(from: Int, to: Int, fraction: Float): Int {
             return (from + ((to - from) * fraction)).roundToInt()
+        }
+
+        private fun Class<*>.declaredFieldOrNull(name: String): Field? {
+            return try {
+                getDeclaredField(name).apply { isAccessible = true }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun Class<*>.methodOrNull(name: String, vararg parameterTypes: Class<*>?): Method? {
+            return try {
+                getMethod(name, *parameterTypes).apply { isAccessible = true }
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 }

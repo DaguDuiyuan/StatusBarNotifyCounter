@@ -1,6 +1,16 @@
 # StatusBarNotifyCounter
 
-LSPosed module for replacing the right-side status bar notification icons with a single solid circled number when the system status bar is configured to show only one notification icon.
+一个 LSPosed 模块，用于在系统状态栏通知图标数量设置为 `1` 时，把状态栏时间右侧的通知图标替换为实心圆数字。
+
+## 支持范围
+
+仅支持 HyperOS 3。
+
+本模块依赖 HyperOS 3 SystemUI 中的 `NotificationIconContainer`、`StatusBarIconView` 相关字段和方法。其他系统版本未适配，类名、字段名或方法签名不同可能导致模块不生效。
+
+## 效果
+
+![Status bar preview](assets/statusbar-preview.jpg)
 
 ## 功能
 
