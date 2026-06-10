@@ -1,6 +1,7 @@
 package com.dagu.statusbarnotifycounter;
 
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint.FontMetrics;
 import android.graphics.Paint;
@@ -23,6 +24,9 @@ public class XposedInitEntry extends XposedModule {
     private static final int LOG_ERROR = 6;
     private static final String CONTAINER_CLASS =
         "com.android.systemui.statusbar.phone.NotificationIconContainer";
+    private static final String ICON_VIEW_CLASS =
+        "com.android.systemui.statusbar.StatusBarIconView";
+    private static final int FALLBACK_ICON_COLOR = 0xfff5f5f5;
     private static final int STATE_ICON = 0;
     private static final int STATE_HIDDEN = 2;
 
@@ -40,6 +44,7 @@ public class XposedInitEntry extends XposedModule {
             return;
         }
         hookNotificationIconContainer(param.getClassLoader());
+        hookStatusBarIconView(param.getClassLoader());
     }
 
     private void hookNotificationIconContainer(ClassLoader classLoader) {
@@ -69,6 +74,36 @@ public class XposedInitEntry extends XposedModule {
 
     }
 
+    private void hookStatusBarIconView(ClassLoader classLoader) {
+        try {
+            Class<?> iconViewClass = Class.forName(ICON_VIEW_CLASS, false, classLoader);
+            hookIconColorMethod(iconViewClass, "setStaticDrawableColor", int.class);
+            hookIconColorMethod(iconViewClass, "setStaticDrawableColor", int.class, int.class);
+            hookIconColorMethod(iconViewClass, "setDecorColor", int.class);
+            hookIconColorMethod(iconViewClass, "setIconColor", int.class, boolean.class);
+            hookIconColorMethod(iconViewClass, "setTintAlpha", float.class);
+            hookIconColorMethod(iconViewClass, "updateIconColor");
+        } catch (Throwable t) {
+            log(LOG_ERROR, TAG, "Failed to hook " + ICON_VIEW_CLASS, t);
+        }
+    }
+
+    private void hookIconColorMethod(Class<?> iconViewClass, String name, Class<?>... parameterTypes) {
+        try {
+            Method method = iconViewClass.getDeclaredMethod(name, parameterTypes);
+            sBase.hook(method)
+                .setPriority(XposedInterface.PRIORITY_LOWEST)
+                .intercept(chain -> {
+                    Object result = chain.proceed();
+                    syncCounterDrawableColor(chain.getThisObject());
+                    return result;
+                });
+        } catch (NoSuchMethodException ignored) {
+        } catch (Throwable t) {
+            log(LOG_ERROR, TAG, "Failed to hook " + ICON_VIEW_CLASS + "#" + name, t);
+        }
+    }
+
     private void updateCounterIcon(Object containerObject) {
         if (!(containerObject instanceof ViewGroup container)) {
             return;
@@ -86,13 +121,18 @@ public class XposedInitEntry extends XposedModule {
             }
 
             View first = container.getChildAt(0);
-            restoreOriginalIconIfNeeded(first);
-            Drawable original = getCurrentDrawable(first);
-            if (original != null && first.getTag(R.id.tag_original_notification_icon) == null) {
-                first.setTag(R.id.tag_original_notification_icon, original);
+            Drawable current = getCurrentDrawable(first);
+            int color = getCurrentIconColor(first);
+            if (current instanceof CountDrawable countDrawable) {
+                countDrawable.update(first, count, color);
+            } else {
+                if (current != null && first.getTag(R.id.tag_original_notification_icon) == null) {
+                    first.setTag(R.id.tag_original_notification_icon, current);
+                }
+                setIconDrawable(first, new CountDrawable(first, count, color));
             }
 
-            setIconDrawable(first, new CountDrawable(first, count));
+            syncCounterDrawableColor(first);
             setVisibleState(first, STATE_ICON);
             setIconStateVisibleState(containerObject, first, STATE_ICON);
             first.setVisibility(View.VISIBLE);
@@ -109,6 +149,17 @@ public class XposedInitEntry extends XposedModule {
             setBooleanField(containerObject, "mIsShowingOverflowDot", false);
         } catch (Throwable t) {
             log(LOG_ERROR, TAG, "Failed to update notification counter icon", t);
+        }
+    }
+
+    private void syncCounterDrawableColor(Object viewObject) {
+        if (!(viewObject instanceof View view)) {
+            return;
+        }
+        Drawable drawable = getCurrentDrawable(view);
+        if (drawable instanceof CountDrawable countDrawable) {
+            countDrawable.setTextColor(getCurrentIconColor(view));
+            view.invalidate();
         }
     }
 
@@ -185,6 +236,52 @@ public class XposedInitEntry extends XposedModule {
         }
     }
 
+    private float getFloatField(Object target, String name, float fallback) {
+        try {
+            Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.getFloat(target);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private int getCurrentIconColor(View view) {
+        int color = getIntField(view, "mCurrentSetColor", 0);
+        if (color == 0) {
+            color = getIntField(view, "mDrawableColor", 0);
+        }
+        if (color == 0) {
+            color = getIntField(view, "mIconColor", 0);
+        }
+        if (color == 0) {
+            color = getIntField(view, "mDecorColor", 0);
+        }
+        if (color == 0) {
+            return FALLBACK_ICON_COLOR;
+        }
+
+        float dozeAmount = getFloatField(view, "mDozeAmount", 0.0f);
+        if (dozeAmount > 0.0f) {
+            return interpolateColors(dozeAmount, color, Color.WHITE);
+        }
+        return color;
+    }
+
+    private static int interpolateColors(float amount, int from, int to) {
+        float fraction = Math.max(0.0f, Math.min(1.0f, amount));
+        return Color.argb(
+            lerp(Color.alpha(from), Color.alpha(to), fraction),
+            lerp(Color.red(from), Color.red(to), fraction),
+            lerp(Color.green(from), Color.green(to), fraction),
+            lerp(Color.blue(from), Color.blue(to), fraction)
+        );
+    }
+
+    private static int lerp(int from, int to, float fraction) {
+        return Math.round(from + ((to - from) * fraction));
+    }
+
     private void setBooleanField(Object target, String name, boolean value) {
         try {
             Field field = target.getClass().getDeclaredField(name);
@@ -204,18 +301,29 @@ public class XposedInitEntry extends XposedModule {
 
     private static final class CountDrawable extends Drawable {
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final String label;
-        private final int intrinsicSize;
+        private String label;
+        private int intrinsicSize;
+        private int alpha = 255;
 
-        CountDrawable(View view, int count) {
+        CountDrawable(View view, int count, int color) {
+            update(view, count, color);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+
+        void update(View view, int count, int color) {
             label = labelFor(count);
             int width = Math.max(view.getWidth(), view.getMeasuredWidth());
             int height = Math.max(view.getHeight(), view.getMeasuredHeight());
             intrinsicSize = Math.max(1, Math.max(width, height));
-            textPaint.setColor(0xfff5f5f5);
-            textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+            setTextColor(color);
             textPaint.setTextSize(intrinsicSize * 1.05f);
+        }
+
+        void setTextColor(int color) {
+            textPaint.setColor(color);
+            textPaint.setAlpha(alpha);
+            invalidateSelf();
         }
 
         @Override
@@ -229,13 +337,13 @@ public class XposedInitEntry extends XposedModule {
 
         @Override
         public void setAlpha(int alpha) {
+            this.alpha = alpha;
             textPaint.setAlpha(alpha);
             invalidateSelf();
         }
 
         @Override
         public void setColorFilter(ColorFilter colorFilter) {
-            textPaint.setColorFilter(colorFilter);
             invalidateSelf();
         }
 
