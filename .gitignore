@@ -1,0 +1,16 @@
+.DS_Store
+
+.gradle/
+.idea/
+.kotlin/
+build/
+**/build/
+
+local.properties
+
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.log
