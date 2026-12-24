@@ -18,6 +18,7 @@
 - Hook 目标：`com.android.systemui.statusbar.phone.NotificationIconContainer`
 - 当 `mMaxIcons == 1` 时，把第一个通知图标替换成通知数量字符
 - 隐藏其余通知图标和系统省略号/溢出点
+- 状态栏可用宽度不足（例如小米超级岛展开挤压通知区域）时隐藏计数图标，避免数字被挤压发虚或缩小
 - 数字使用 Unicode 实心圆数字字符显示：
   - `1-10`：`❶` 到 `❿`
   - `11-20`：`⓫` 到 `⓴`

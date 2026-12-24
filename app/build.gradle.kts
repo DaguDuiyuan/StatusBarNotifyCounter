@@ -1,5 +1,14 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+}
+
+val signingProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -10,13 +19,24 @@ android {
         applicationId = "com.dagu.statusbarnotifycounter"
         minSdk = 35
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
+    }
+
+    signingConfigs {
+        create("release") {
+            signingProperties.getProperty("RELEASE_STORE_FILE")?.let {
+                storeFile = file(it)
+            }
+            storePassword = signingProperties.getProperty("RELEASE_STORE_PASSWORD")
+            keyAlias = signingProperties.getProperty("RELEASE_KEY_ALIAS")
+            keyPassword = signingProperties.getProperty("RELEASE_KEY_PASSWORD")
+        }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

@@ -153,13 +153,33 @@ class XposedInitEntry : XposedModule() {
             val first = container.getChildAt(0)
             val current = getCurrentDrawable(first)
             val color = getCurrentIconColor(first)
-            if (current is CountDrawable) {
+            val counter = if (current is CountDrawable) {
                 current.update(first, count, color)
+                current
             } else {
                 if (current != null && first.getTag(R.id.tag_original_notification_icon) == null) {
                     first.setTag(R.id.tag_original_notification_icon, current)
                 }
-                setIconDrawable(first, CountDrawable(first, count, color))
+                CountDrawable(first, count, color).also { setIconDrawable(first, it) }
+            }
+
+            val officialState = getIconStateVisibleState(containerObject, first)
+            val viewWidth = currentWidth(first)
+            val baselineWidth = if (officialState == null || officialState == STATE_ICON) {
+                counter.observeFullWidth(viewWidth)
+            } else {
+                counter.fullWidth
+            }
+            val widthInsufficient = (officialState != null && officialState != STATE_ICON) ||
+                (baselineWidth > 1 && viewWidth > 0 && viewWidth + 1 < baselineWidth)
+
+            if (widthInsufficient) {
+                hideIcon(containerObject, first)
+                for (i in 1 until count) {
+                    hideIcon(containerObject, container.getChildAt(i))
+                }
+                setBooleanField(isShowingOverflowDotField, containerObject, false)
+                return
             }
 
             setVisibleState(first, STATE_ICON)
@@ -172,15 +192,7 @@ class XposedInitEntry : XposedModule() {
             }
 
             for (i in 1 until count) {
-                val child = container.getChildAt(i)
-                setVisibleState(child, STATE_HIDDEN)
-                setIconStateVisibleState(containerObject, child, STATE_HIDDEN)
-                if (child.visibility != View.INVISIBLE) {
-                    child.visibility = View.INVISIBLE
-                }
-                if (child.alpha != 0.0f) {
-                    child.alpha = 0.0f
-                }
+                hideIcon(containerObject, container.getChildAt(i))
             }
 
             setBooleanField(isShowingOverflowDotField, containerObject, false)
@@ -210,6 +222,38 @@ class XposedInitEntry : XposedModule() {
             setIconDrawable(view, original)
             view.setTag(R.id.tag_original_notification_icon, null)
             view.alpha = 1.0f
+            view.visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideIcon(containerObject: Any, child: View) {
+        setVisibleState(child, STATE_HIDDEN)
+        setIconStateVisibleState(containerObject, child, STATE_HIDDEN)
+        if (child.visibility != View.INVISIBLE) {
+            child.visibility = View.INVISIBLE
+        }
+        if (child.alpha != 0.0f) {
+            child.alpha = 0.0f
+        }
+    }
+
+    private fun currentWidth(view: View): Int {
+        return if (view.measuredWidth > 0) view.measuredWidth else view.width
+    }
+
+    private fun getIconStateVisibleState(container: Any, child: View): Int? {
+        return try {
+            val field = iconStatesField ?: container.javaClass.declaredFieldOrNull("mIconStates")
+            if (field == null) {
+                return null
+            }
+            val states = field.get(container) as? Map<*, *> ?: return null
+            val iconState = states[child] ?: return null
+            val visibleState = iconState.javaClass.getDeclaredField("visibleState")
+            visibleState.isAccessible = true
+            visibleState.getInt(iconState)
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -315,6 +359,17 @@ class XposedInitEntry : XposedModule() {
         private var intrinsicSize = 1
         private var alpha = 255
         private var textColor = 0
+        private var baselineWidth = 1
+
+        val fullWidth: Int
+            get() = baselineWidth
+
+        fun observeFullWidth(width: Int): Int {
+            if (width > baselineWidth) {
+                baselineWidth = width
+            }
+            return baselineWidth
+        }
 
         init {
             update(view, count, color)
@@ -322,9 +377,12 @@ class XposedInitEntry : XposedModule() {
 
         fun update(view: View, count: Int, color: Int) {
             val nextLabel = labelFor(count)
-            val width = max(view.width, view.measuredWidth)
-            val height = max(view.height, view.measuredHeight)
-            val nextIntrinsicSize = max(1, max(width, height))
+            val width = if (view.measuredWidth > 0) view.measuredWidth else view.width
+            val height = if (view.measuredHeight > 0) view.measuredHeight else view.height
+            val candidateSize = max(1, max(width, height))
+            // Keep the original full size; when the view is squeezed narrower we hide it
+            // instead of shrinking the counter.
+            val nextIntrinsicSize = max(intrinsicSize, candidateSize)
             if (label == nextLabel && intrinsicSize == nextIntrinsicSize && textColor == color) {
                 return
             }
